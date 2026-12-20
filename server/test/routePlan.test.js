@@ -78,3 +78,82 @@ test('splitFare gives a rider missing from the graph the even share', () => {
 test('decodePolyline returns [lon, lat] pairs', () => {
   assert.deepEqual(decodePolyline('_p~iF~ps|U_ulLnnqC_mqNvxq`@'), [[-120.2, 38.5], [-120.95, 40.7], [-126.453, 43.252]]);
 });
+
+// ---- Google calls ----
+const { buildPlan } = require('../src/routePlan');
+const { afterEach, beforeEach } = require('node:test');
+
+const MATRIX_URL = 'https://routes.googleapis.com/distanceMatrix/v2:computeRouteMatrix';
+const ROUTE_URL = 'https://routes.googleapis.com/directions/v2:computeRoutes';
+const placed = stops.map((s, i) => ({ ...s, lon: 77 + i / 100, lat: 28 + i / 100, name: `Stop ${i}` }));
+const matrixElements = m.flatMap((row, o) =>
+  row.map((d, de) => ({ originIndex: o, destinationIndex: de, condition: 'ROUTE_EXISTS', ...(d ? { distanceMeters: d } : {}) })),
+);
+const realFetch = global.fetch;
+let calls;
+const stubFetch = (handler) => {
+  calls = [];
+  global.fetch = async (url, init) => {
+    calls.push({ url, init, body: JSON.parse(init.body) });
+    return handler(url, init);
+  };
+};
+const json = (status, body) => ({ ok: status < 300, status, json: async () => body });
+const googleOk = (url) =>
+  url === MATRIX_URL
+    ? json(200, matrixElements)
+    : json(200, { routes: [{ distanceMeters: 10000, polyline: { encodedPolyline: '_p~iF~ps|U_ulLnnqC_mqNvxq`@' } }] });
+
+beforeEach(() => { process.env.GOOGLE_MAPS_API_KEY = 'test-key'; });
+afterEach(() => { global.fetch = realFetch; delete process.env.GOOGLE_MAPS_API_KEY; });
+
+test('buildPlan returns null without GOOGLE_MAPS_API_KEY and makes no request', async () => {
+  delete process.env.GOOGLE_MAPS_API_KEY;
+  stubFetch(googleOk);
+  assert.equal(await buildPlan(placed), null);
+  assert.equal(calls.length, 0);
+});
+
+test('buildPlan sends the matrix request with the key and field mask', async () => {
+  stubFetch(googleOk);
+  await buildPlan(placed);
+  const { url, init, body } = calls[0];
+  assert.equal(url, MATRIX_URL);
+  assert.equal(init.headers['X-Goog-Api-Key'], 'test-key');
+  assert.equal(init.headers['X-Goog-FieldMask'], 'originIndex,destinationIndex,distanceMeters,condition');
+  assert.equal(body.travelMode, 'DRIVE');
+  assert.deepEqual(body.origins[1], { waypoint: { location: { latLng: { latitude: 28.01, longitude: 77.01 } } } });
+  assert.deepEqual(body.destinations, body.origins);
+});
+
+test('buildPlan orders stops and decodes the route line', async () => {
+  stubFetch(googleOk);
+  const plan = await buildPlan(placed);
+  assert.deepEqual(plan.stops.map((s) => s.userId + s.kind), ['Apickup', 'Bpickup', 'Bdrop', 'Adrop']);
+  assert.equal(plan.meters, 10000);
+  assert.deepEqual(plan.legs.map((l) => l.meters), [2000, 5000, 3000]);
+  assert.deepEqual(plan.line, [[-120.2, 38.5], [-120.95, 40.7], [-126.453, 43.252]]);
+  const route = calls[1];
+  assert.equal(route.url, ROUTE_URL);
+  assert.equal(route.init.headers['X-Goog-FieldMask'], 'routes.polyline.encodedPolyline,routes.distanceMeters');
+  assert.deepEqual(route.body.origin.location.latLng, { latitude: 28, longitude: 77 });
+  assert.deepEqual(route.body.destination.location.latLng, { latitude: 28.01, longitude: 77.01 });
+  assert.deepEqual(route.body.intermediates.map((w) => w.location.latLng.latitude), [28.02, 28.03]);
+});
+
+test('buildPlan returns null when Google answers 500', async () => {
+  stubFetch(() => json(500, { error: {} }));
+  assert.equal(await buildPlan(placed), null);
+});
+
+test('buildPlan returns null when a pair has no route', async () => {
+  stubFetch((url) => (url === MATRIX_URL
+    ? json(200, matrixElements.map((e) => (e.originIndex === 0 && e.destinationIndex === 2 ? { ...e, condition: 'ROUTE_NOT_FOUND' } : e)))
+    : googleOk(url)));
+  assert.equal(await buildPlan(placed), null);
+});
+
+test('buildPlan returns null when fetch throws (timeout, no network)', async () => {
+  stubFetch(() => { throw new Error('timeout'); });
+  assert.equal(await buildPlan(placed), null);
+});
