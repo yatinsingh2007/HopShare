@@ -28,8 +28,8 @@ enum PaymentStatus {
 
 model User {
   id          String     @id @default(uuid())
-  // Clerk handles sign-in; this links the rider to their Clerk account.
-  clerkId     String     @unique
+  // Clerk proves the email at sign-up and reset; empty for Google-only accounts
+  clerkId     String?    @unique
   name        String?
   email       String?    @unique
   status      UserStatus @default(ACTIVE)
