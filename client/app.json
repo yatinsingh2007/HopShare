@@ -53,7 +53,6 @@
           "locationWhenInUsePermission": "HopShare uses your location to set your pickup point and find riders near you."
         }
       ],
-      "@maplibre/maplibre-react-native",
       "@react-native-firebase/app",
       "expo-image",
       "expo-status-bar",
