@@ -3,6 +3,8 @@ const { rideChanged, tell } = require('../socket');
 
 const inr = (paise) => `₹${(paise / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 const { stageOf } = require('../rideState');
+const routePlan = require('../routePlan');
+const { splitFare } = routePlan;
 
 const MAX_FARE_RUPEES = 20_000;
 
@@ -23,6 +25,7 @@ const rideFor = (rideId, userId) =>
       destinationName: true,
       rideCreator: { select: { name: true, upiId: true } },
       users: { select: { id: true } },
+      routePlan: true,
     },
   });
 
@@ -39,8 +42,21 @@ const pickedUp = async (req, res) => {
   res.json({ success: true, data: { pickedUpAt } });
 };
 
+// the stored plan if exactly these people were in it, else a fresh one; null when Google can't plan it
+const planFor = async (ride, riders) => {
+  const planned = new Set(ride.routePlan?.stops.map((s) => s.userId));
+  if (planned.size === riders.length && riders.every((id) => planned.has(id))) return ride.routePlan;
+  try {
+    return await routePlan.buildPlan((await routePlan.stopsForRide(ride.id, riders)).stops);
+  } catch (err) {
+    console.error('Planning the fare split failed:', err.message);
+    return null;
+  }
+};
+
 // POST /api/rides/:id/fare { fare, riderIds? } — "We've arrived". fare is in rupees; riderIds are the members
-// who rode (default: everyone), so no-shows are left out. Split evenly in paise; leftover paise stay with the booker.
+// who rode (default: everyone), so no-shows are left out. Split by distance ridden over the stop order of the
+// people who rode (evenly if Google can't plan it); payer shares in paise, floored; leftover paise stay with the booker.
 const setFare = async (req, res) => {
   const fare = Number(req.body?.fare);
   if (!Number.isFinite(fare) || fare <= 0 || fare > MAX_FARE_RUPEES) {
@@ -62,8 +78,10 @@ const setFare = async (req, res) => {
 
   const others = ride.users.map((u) => u.id).filter((id) => id !== req.user.id);
   const payers = riderIds ? others.filter((id) => riderIds.includes(id)) : others;
+  const riders = [req.user.id, ...payers];
   const farePaise = Math.round(fare * 100);
-  const sharePaise = Math.floor(farePaise / (payers.length + 1));
+  const plan = payers.length ? await planFor(ride, riders) : null;
+  const { split, shares } = splitFare(farePaise, plan?.legs ?? null, req.user.id, riders);
   const now = new Date();
 
   await prisma.$transaction([
@@ -73,23 +91,25 @@ const setFare = async (req, res) => {
         endedAt: now,
         pickedUpAt: ride.pickedUpAt ?? now,
         farePaise,
+        fareSplit: split,
+        ...(plan ? { routePlan: plan } : {}),
         // nobody to pay back: already settled
         paymentStatus: payers.length ? 'PENDING' : 'PAID',
       },
     }),
     prisma.payment.createMany({
-      data: payers.map((fromId) => ({ fromId, toId: req.user.id, rideId: ride.id, amountPaise: sharePaise })),
+      data: shares.map(({ userId, amountPaise }) => ({ fromId: userId, toId: req.user.id, rideId: ride.id, amountPaise })),
     }),
   ]);
 
-  for (const userId of payers) {
-    tell(userId, 'payment:due', { rideId: ride.id, amountPaise: sharePaise, bookerName: ride.rideCreator.name }, {
+  for (const { userId, amountPaise } of shares) {
+    tell(userId, 'payment:due', { rideId: ride.id, amountPaise, bookerName: ride.rideCreator.name }, {
       kind: 'payment_due',
-      text: `Pay ${ride.rideCreator.name ?? 'your booker'} ${inr(sharePaise)} for the ride to ${ride.destinationName}`,
+      text: `Pay ${ride.rideCreator.name ?? 'your booker'} ${inr(amountPaise)} for the ride to ${ride.destinationName}`,
     });
   }
   rideChanged(ride.id);
-  res.json({ success: true, data: { farePaise, sharePaise, riders: payers.length + 1 } });
+  res.json({ success: true, data: { farePaise, split, shares } });
 };
 
 // POST /api/rides/:id/payments/:paymentId/claim — the rider says they've paid over UPI
