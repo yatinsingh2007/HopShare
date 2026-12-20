@@ -5,7 +5,7 @@ import { requestPermissionAndGetToken } from '@/components/Notification';
 import { apiFetch, ApiError } from '@/services/api';
 
 type RequestOptions = { method?: string; body?: unknown };
-type SignInPath = '/api/auth/login' | '/api/auth/set-password' | '/api/auth/clerk';
+type SignInPath = '/api/auth/login' | '/api/auth/set-password' | '/api/auth/google';
 
 type AuthContextValue = {
   isLoaded: boolean;

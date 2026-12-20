@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
-import { useAuth, useSignIn, useSignUp, useSSO } from '@clerk/expo';
+import { useAuth, useSignIn, useSignUp } from '@clerk/expo';
 import { Screen } from '@/components/Screen';
 import { Button } from '@/components/Button';
 import { TextField } from '@/components/TextField';
@@ -10,6 +10,7 @@ import { Icon } from '@/components/Icon';
 import { useTheme } from '@/context/ThemeContext';
 import { useSession } from '@/context/AuthContext';
 import { ApiError, apiFetch } from '@/services/api';
+import { getGoogleIdToken, GoogleSignInError } from '@/services/googleSignIn';
 import { type } from '@/theme/type';
 
 type ClerkResultError = { code?: string; errors?: { code?: string }[] } | null;
@@ -67,7 +68,6 @@ export default function SignIn() {
 
   const { signIn } = useSignIn();
   const { signUp } = useSignUp();
-  const { startSSOFlow } = useSSO();
   const clerk = useAuth();
   const session = useSession();
 
@@ -94,8 +94,8 @@ export default function SignIn() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Clerk has proved the email (code) or Google account. Send its token to our server once, then drop the Clerk session.
-  const withClerkToken = async (path: '/api/auth/set-password' | '/api/auth/clerk', body: object = {}) => {
+  // Clerk has proved the email (code). Send its token to our server once, then drop the Clerk session.
+  const withClerkToken = async (path: '/api/auth/set-password', body: object = {}) => {
     const clerkToken = await clerk.getToken();
     if (!clerkToken) throw new ApiError(401, 'That code has expired. Please start again.');
     try {
@@ -105,7 +105,8 @@ export default function SignIn() {
     }
   };
 
-  const showError = (e: unknown) => setError(e instanceof ApiError ? e.message : GENERIC_ERROR);
+  const showError = (e: unknown) =>
+    setError(e instanceof ApiError || e instanceof GoogleSignInError ? e.message : GENERIC_ERROR);
 
   useEffect(() => {
     if (resendIn <= 0) return;
@@ -178,10 +179,10 @@ export default function SignIn() {
     setError(null);
     setGoogleBusy(true);
     try {
-      const { createdSessionId, setActive } = await startSSOFlow({ strategy: 'oauth_google' });
-      if (!createdSessionId || !setActive) return;
-      await setActive({ session: createdSessionId });
-      await withClerkToken('/api/auth/clerk');
+      // Android's own account picker; our server checks the token with Google
+      const idToken = await getGoogleIdToken();
+      if (!idToken) return;
+      await session.signIn('/api/auth/google', { idToken });
     } catch (e) {
       showError(e);
     } finally {
