@@ -203,6 +203,7 @@ const getRide = async (req, res) => {
       pickedUpAt: true,
       endedAt: true, cancelledAt: true,
       farePaise: true,
+      fareSplit: true,
       paymentStatus: true,
       rideCreator: { select: { upiId: true } },
       users: { select: { id: true, name: true } },
@@ -282,11 +283,20 @@ const routeView = (plan, members) => ({
 // the split once the booker has entered the fare; the booker's UPI ID is shown so the others can pay
 const fareView = (ride, members, meId) => {
   const name = (id) => members.find((m) => m.id === id)?.firstName ?? 'Rider';
+  const split = ride.fareSplit === 'distance' ? 'distance' : 'even';
+  // distance: what I pay (the booker keeps the rest); even: the one amount everyone pays
+  const mine = ride.payments.find((p) => p.fromId === meId);
+  const bookerShare = ride.farePaise - ride.payments.reduce((sum, p) => sum + p.amountPaise, 0);
+  const sharePaise =
+    split === 'distance'
+      ? (mine?.amountPaise ?? (meId === ride.rideCreatorId ? bookerShare : 0))
+      : (ride.payments[0]?.amountPaise ?? ride.farePaise);
   return {
     farePaise: ride.farePaise,
+    split,
     // everyone who rode, booker included; leftover paise stay with the booker
     riders: ride.payments.length + 1,
-    sharePaise: ride.payments[0]?.amountPaise ?? ride.farePaise,
+    sharePaise,
     bookerUpiId: ride.rideCreator.upiId,
     settled: ride.paymentStatus === 'PAID',
     payments: ride.payments.map((p) => ({

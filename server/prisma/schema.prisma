@@ -80,6 +80,8 @@ model Ride {
   cancelledAt     DateTime?
   // What the booker paid, in paise
   farePaise       Int?
+  // How the fare was shared: "distance" (by distance ridden) or "even"
+  fareSplit       String?
   // Shortest stop order for everyone in the cab, with legs and the road line (server/src/routePlan.js)
   routePlan       Json?
 
