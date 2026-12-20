@@ -23,6 +23,8 @@ export type FarePayment = {
 };
 export type Fare = {
   farePaise: number;
+  /** distance: each rider pays for the stretch they were in the cab, and sharePaise is my own amount */
+  split: 'distance' | 'even';
   riders: number;
   sharePaise: number;
   bookerUpiId: string | null;
@@ -72,8 +74,10 @@ function RiderCheck({ rider, checked, onToggle }: { rider: Rider; checked: boole
   );
 }
 
-function FareForm({ others, onSave, onCancel }: {
+function FareForm({ others, byDistance, onSave, onCancel }: {
   others: Rider[];
+  /** the ride has a planned stop order, so the server splits by distance ridden */
+  byDistance: boolean;
   onSave: (fare: number, riderIds: string[]) => Promise<string | null>;
   onCancel: () => void;
 }) {
@@ -105,7 +109,9 @@ function FareForm({ others, onSave, onCancel }: {
       <View style={styles.gap6}>
         <Text style={[type.title, { color: colors.ink }]}>We&apos;ve arrived</Text>
         <Text style={[type.bodySmall, { color: colors.muted }]}>
-          Enter what you paid. It&apos;s split evenly between everyone who rode, and they pay you back over UPI.
+          {byDistance
+            ? 'Enter what you paid. Each rider pays for the stretch they were in the cab, and they pay you back over UPI.'
+            : 'Enter what you paid. It\u2019s split evenly between everyone who rode, and they pay you back over UPI.'}
         </Text>
       </View>
 
@@ -133,7 +139,11 @@ function FareForm({ others, onSave, onCancel }: {
           style={[type.title, type.figure, { color: colors.ink }]}
           accessibilityLiveRegion="polite"
         >
-          {rode.size ? `${rupees(sharePaise)} each · ${people} people` : 'Just you, nothing to split'}
+          {!rode.size
+            ? 'Just you, nothing to split'
+            : byDistance
+              ? `Split by distance between ${people} people once you save it`
+              : `${rupees(sharePaise)} each · ${people} people`}
         </Animated.Text>
       ) : null}
 
@@ -167,9 +177,10 @@ function FareForm({ others, onSave, onCancel }: {
 }
 
 /** The booker's trip buttons: Picked up (ends live location), then We've arrived with the fare. */
-export function TripControls({ stage, others, onPickedUp, onFare }: {
+export function TripControls({ stage, others, byDistance, onPickedUp, onFare }: {
   stage: Stage;
   others: Rider[];
+  byDistance: boolean;
   onPickedUp: Action;
   onFare: (fare: number, riderIds: string[]) => Promise<string | null>;
 }) {
@@ -182,7 +193,7 @@ export function TripControls({ stage, others, onPickedUp, onFare }: {
     <Animated.View layout={LinearTransition.duration(200)} style={styles.gap12}>
       <Text style={[type.title, { color: colors.ink }]}>The trip</Text>
       {arriving ? (
-        <FareForm others={others} onSave={onFare} onCancel={() => setArriving(false)} />
+        <FareForm others={others} byDistance={byDistance} onSave={onFare} onCancel={() => setArriving(false)} />
       ) : (
         <>
           <Text style={[type.body, { color: colors.muted }]}>
@@ -265,6 +276,7 @@ export function FareSummary({ fare, bookerName, isBooker, onClaim, onConfirm }: 
   const [copied, setCopied] = useState(false);
   const [noUpiApp, setNoUpiApp] = useState(false);
   const mine = fare.payments.find((p) => p.isMe);
+  const byDistance = fare.split === 'distance';
   const paidCount = useMemo(() => fare.payments.filter((p) => p.status === 'PAID').length, [fare.payments]);
 
   useEffect(() => {
@@ -298,12 +310,16 @@ export function FareSummary({ fare, bookerName, isBooker, onClaim, onConfirm }: 
       <Animated.View
         entering={FadeInDown.duration(260)}
         accessible
-        accessibilityLabel={`Fare ${rupees(fare.farePaise)}, ${rupees(fare.sharePaise)} each for ${fare.riders} ${fare.riders === 1 ? 'person' : 'people'}`}
+        accessibilityLabel={
+          byDistance
+            ? `Fare ${rupees(fare.farePaise)}, split by distance between ${fare.riders} people. Your share ${rupees(fare.sharePaise)}`
+            : `Fare ${rupees(fare.farePaise)}, ${rupees(fare.sharePaise)} each for ${fare.riders} ${fare.riders === 1 ? 'person' : 'people'}`
+        }
         style={[styles.card, styles.total, { backgroundColor: colors.coach }]}
       >
         <View style={styles.flex}>
           <Text style={[type.bodySmall, { color: 'rgba(255,255,255,0.78)' }]}>
-            {fare.riders === 1 ? 'Fare' : `Each of ${fare.riders} pays`}
+            {fare.riders === 1 ? 'Fare' : byDistance ? 'Your share · by distance' : `Each of ${fare.riders} pays`}
           </Text>
           <Text style={[type.monument, type.figure, { color: colors.coachInk }]} numberOfLines={1} adjustsFontSizeToFit>
             {rupees(fare.sharePaise)}

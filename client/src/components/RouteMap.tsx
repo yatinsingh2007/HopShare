@@ -19,6 +19,18 @@ import { fonts } from '@/theme/type';
 /** Another member of the group, live on the map while the group meets up. */
 export type RiderMarker = { id: string; initial: string; latitude: number; longitude: number };
 
+/** The shortest stop order for everyone in the cab, from the server once the cab is booked. */
+export type RouteStop = {
+  userId: string;
+  firstName: string | null;
+  isMe: boolean;
+  kind: 'pickup' | 'drop';
+  name: string;
+  latitude: number;
+  longitude: number;
+};
+export type RoutePlan = { stops: RouteStop[]; line: [number, number][]; meters: number };
+
 // Until GPS answers, show India rather than the middle of the ocean.
 const INDIA = { latitude: 22.5937, longitude: 78.9629, latitudeDelta: 25, longitudeDelta: 25 };
 
@@ -81,6 +93,24 @@ function ExtraPin() {
   return <View style={[styles.extra, { borderColor: colors.coach, backgroundColor: colors.card }]} />;
 }
 
+// a stop on the planned route, numbered in visit order: pickups in the pickup yellow, drops in the drop maroon
+function StopPin({ n, kind }: { n: number; kind: 'pickup' | 'drop' }) {
+  const { colors } = useTheme();
+  const pickup = kind === 'pickup';
+  return (
+    <View
+      style={[
+        styles.stop,
+        pickup
+          ? { backgroundColor: colors.accent, borderColor: colors.accentInk, borderRadius: 13 }
+          : { backgroundColor: colors.coach, borderColor: colors.coachInk, borderRadius: 4 },
+      ]}
+    >
+      <Text style={[styles.stopText, { color: pickup ? colors.accentInk : colors.coachInk }]}>{n}</Text>
+    </View>
+  );
+}
+
 // a group member: their initial on a black tile, like the member list
 function RiderPin({ initial }: { initial: string }) {
   const { colors } = useTheme();
@@ -112,9 +142,11 @@ function Pin({ point, live, children }: { point: LatLng; live?: boolean; childre
   );
 }
 
-export function RouteMap({ pickup, destination, extra, riders, bottomInset }: {
+export function RouteMap({ pickup, destination, extra, riders, route, bottomInset }: {
   pickup: Place | null;
   destination: Place | null;
+  /** The planned stop order: drawn along the roads with numbered stops, in place of the pickup and drop. */
+  route?: RoutePlan | null;
   /** An extra stop to show and fit in view, e.g. a requester's drop. */
   extra?: Place | null;
   /** Group members' live positions. */
@@ -127,17 +159,24 @@ export function RouteMap({ pickup, destination, extra, riders, bottomInset }: {
 
   useEffect(() => {
     const edgePadding = { top: 90, left: 56, right: 56, bottom: bottomInset + 48 };
-    if (pickup && destination) {
+    if (route) {
+      const points = [...route.stops, ...(extra ? [extra] : [])].map(at);
+      map.current?.fitToCoordinates(points, { edgePadding, animated: true });
+    } else if (pickup && destination) {
       const points = (extra ? [pickup, destination, extra] : [pickup, destination]).map(at);
       map.current?.fitToCoordinates(points, { edgePadding, animated: true });
     } else if (pickup || destination) {
       map.current?.animateCamera({ center: at((pickup ?? destination)!), zoom: 15 }, { duration: 1400 });
     }
-  }, [pickup, destination, extra, bottomInset]);
+  }, [pickup, destination, extra, route, bottomInset]);
 
   if (!Maps) return <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.bg }]} />;
   const { default: MapView, Polyline, PROVIDER_GOOGLE } = Maps;
-  const line = pickup && destination ? [at(pickup), at(destination)] : null;
+  const line = route
+    ? route.line.map(([longitude, latitude]) => ({ latitude, longitude }))
+    : pickup && destination
+      ? [at(pickup), at(destination)]
+      : null;
 
   return (
     <MapView
@@ -159,7 +198,14 @@ export function RouteMap({ pickup, destination, extra, riders, bottomInset }: {
           <Polyline coordinates={line} strokeColor={colors.route} strokeWidth={5} lineCap="round" lineJoin="round" />
         </>
       ) : null}
-      {pickup ? (
+      {route?.stops.map((stop, i) => (
+        <Pin key={`${stop.userId}-${stop.kind}`} point={at(stop)}>
+          <Appear fromY={-6}>
+            <StopPin n={i + 1} kind={stop.kind} />
+          </Appear>
+        </Pin>
+      ))}
+      {pickup && !route ? (
         <Pin point={at(pickup)} live>
           <Appear key={`${pickup.longitude},${pickup.latitude}`} fromY={-6}>
             <PickupDot />
@@ -178,7 +224,7 @@ export function RouteMap({ pickup, destination, extra, riders, bottomInset }: {
           <RiderPin initial={r.initial} />
         </Pin>
       ))}
-      {destination ? (
+      {destination && !route ? (
         <Pin point={at(destination)}>
           <Appear key={`${destination.longitude},${destination.latitude}`} fromY={-8}>
             <DropPin />
@@ -221,5 +267,18 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 2 },
   },
   riderText: { fontFamily: fonts.extrabold, fontSize: 15, lineHeight: 20 },
+  stop: {
+    width: 26,
+    height: 26,
+    borderWidth: 2.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+    elevation: 4,
+    shadowColor: '#000',
+    shadowOpacity: 0.25,
+    shadowRadius: 4,
+    shadowOffset: { width: 0, height: 2 },
+  },
+  stopText: { fontFamily: fonts.extrabold, fontSize: 13, lineHeight: 17 },
   extra: { width: 20, height: 20, borderRadius: 4, borderWidth: 3, borderStyle: 'dashed' },
 });

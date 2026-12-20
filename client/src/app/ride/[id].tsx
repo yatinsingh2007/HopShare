@@ -8,7 +8,7 @@ import { CabBooking, type Booking, type BookingInput } from '@/components/CabBoo
 import { FareSummary, TripControls, type Fare, type Stage } from '@/components/FareSplit';
 import { Icon } from '@/components/Icon';
 import { clock, groupCode } from '@/components/RideCard';
-import { RouteMap } from '@/components/RouteMap';
+import { RouteMap, type RoutePlan, type RouteStop } from '@/components/RouteMap';
 import { useSocketEvent } from '@/context/SocketContext';
 import { useLiveRide } from '@/hooks/useLiveRide';
 import { hasUnseenChat } from '@/services/chatSeen';
@@ -34,6 +34,8 @@ type Ride = {
   booking: Booking | null;
   stage: Stage;
   fare: Fare | null;
+  /** The shortest stop order for everyone in the cab, once booked (null if it couldn't be planned). */
+  route: RoutePlan | null;
   /** I'm sending a public live link for this ride (Safety tab). */
   sharingTrip: boolean;
   lastMessageAt: string | null;
@@ -84,6 +86,35 @@ function MemberRow({ member, index }: { member: Member; index: number }) {
         {member.isCreator ? (
           <Text style={[type.bodySmall, { color: colors.muted }]}>Started the group · books the cab</Text>
         ) : null}
+      </View>
+    </Animated.View>
+  );
+}
+
+// one stop on the planned route: "2. Pick up Riya", with the place underneath
+function StopRow({ stop, index }: { stop: RouteStop; index: number }) {
+  const { colors } = useTheme();
+  const who = stop.isMe ? 'you' : (stop.firstName ?? 'a rider');
+  const what = `${stop.kind === 'pickup' ? 'Pick up' : 'Drop'} ${who}`;
+  const pickup = stop.kind === 'pickup';
+  return (
+    <Animated.View
+      entering={FadeInDown.delay(120 + index * 50).duration(240)}
+      accessible
+      accessibilityLabel={`Stop ${index + 1}: ${what}, ${stop.name}`}
+      style={styles.member}
+    >
+      <View
+        style={[
+          styles.stopNo,
+          pickup ? { backgroundColor: colors.accent, borderRadius: 14 } : { backgroundColor: colors.coach, borderRadius: 6 },
+        ]}
+      >
+        <Text style={[styles.initialText, { color: pickup ? colors.accentInk : colors.coachInk }]}>{index + 1}</Text>
+      </View>
+      <View style={styles.flex}>
+        <Text style={[type.title, { color: colors.ink }]} numberOfLines={1}>{what}</Text>
+        <Text style={[type.bodySmall, { color: colors.muted }]} numberOfLines={1}>{stop.name}</Text>
       </View>
     </Animated.View>
   );
@@ -176,7 +207,14 @@ function LiveRideMap({ ride, extra }: { ride: Ride; extra: Place | null }) {
 
   return (
     <>
-      <RouteMap pickup={ride.pickup} destination={ride.destination} extra={extra} riders={riders} bottomInset={SHEET_OVERLAP} />
+      <RouteMap
+        pickup={ride.pickup}
+        destination={ride.destination}
+        extra={extra}
+        riders={riders}
+        route={ride.route}
+        bottomInset={SHEET_OVERLAP}
+      />
       {share ? (
         <Animated.View
           entering={FadeIn.duration(240)}
@@ -568,6 +606,20 @@ export default function RideScreen() {
               </View>
             ) : null}
 
+            {ride.route && ride.stage !== 'cancelled' ? (
+              <View style={styles.section}>
+                <View style={styles.sectionHead}>
+                  <Text style={[type.title, { color: colors.ink }]}>Stop order</Text>
+                  <Text style={[type.body, type.figure, { color: colors.muted }]}>{metres(ride.route.meters)} by road</Text>
+                </View>
+                <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.line }]}>
+                  {ride.route.stops.map((stop, i) => (
+                    <StopRow key={`${stop.userId}-${stop.kind}`} stop={stop} index={i} />
+                  ))}
+                </View>
+              </View>
+            ) : null}
+
             <View style={styles.section}>
               <View style={styles.sectionHead}>
                 <Text style={[type.title, { color: colors.ink }]}>Riders</Text>
@@ -601,6 +653,7 @@ export default function RideScreen() {
             {ride.isCreator ? (
               <TripControls
                 stage={ride.stage}
+                byDistance={ride.route !== null}
                 others={ride.members.filter((m) => !m.isMe)}
                 onPickedUp={() => act('picked-up')}
                 onFare={(fare, riderIds) => act('fare', { fare, riderIds })}
@@ -683,6 +736,7 @@ const styles = StyleSheet.create({
   square: { width: 14, height: 14, borderRadius: 3 },
   stopNames: { gap: 16 },
   section: { gap: 12 },
+  stopNo: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center' },
   sectionHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline' },
   member: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 56 },
   initial: { width: 40, height: 40, borderRadius: 6, alignItems: 'center', justifyContent: 'center' },
