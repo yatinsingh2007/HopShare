@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, type ReactNode } from 'react';
-import { StyleSheet, Text, TurboModuleRegistry, View } from 'react-native';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Platform, StyleSheet, Text, View } from 'react-native';
 import Animated, {
   cubicBezier,
   Easing,
@@ -9,8 +9,9 @@ import Animated, {
   withRepeat,
   withTiming,
 } from 'react-native-reanimated';
-import type { CameraRef } from '@maplibre/maplibre-react-native';
-import { WebRouteMap } from '@/components/WebRouteMap';
+import type MapViewType from 'react-native-maps';
+import type { LatLng } from 'react-native-maps';
+import { darkMapStyle } from '@/components/mapStyleDark';
 import { useTheme } from '@/context/ThemeContext';
 import type { Place } from '@/services/cabApps';
 import { fonts } from '@/theme/type';
@@ -18,20 +19,13 @@ import { fonts } from '@/theme/type';
 /** Another member of the group, live on the map while the group meets up. */
 export type RiderMarker = { id: string; initial: string; latitude: number; longitude: number };
 
-const STYLES = {
-  light: 'https://tiles.openfreemap.org/styles/positron',
-  dark: 'https://tiles.openfreemap.org/styles/dark',
-};
 // Until GPS answers, show India rather than the middle of the ocean.
-const INDIA: [number, number] = [78.9629, 22.5937];
+const INDIA = { latitude: 22.5937, longitude: 78.9629, latitudeDelta: 25, longitudeDelta: 25 };
 
-// Expo Go has no MapLibre native code: there the map is drawn in a WebView instead.
-// The release build also loads every screen in Node (react-native-web) to make its route manifest,
-// where TurboModuleRegistry doesn't exist, so a missing registry counts as "no MapLibre".
-const hasMapLibre = TurboModuleRegistry?.get?.('MLRNCameraModule') != null;
-const MapLibre: typeof import('@maplibre/maplibre-react-native') | null = !hasMapLibre
-  ? null
-  : require('@maplibre/maplibre-react-native'); // eslint-disable-line @typescript-eslint/no-require-imports
+// The release build loads every screen in Node (react-native-web) to make its route manifest,
+// where the native map can't load, so on web there is no map.
+const Maps: typeof import('react-native-maps') | null =
+  Platform.OS === 'web' ? null : require('react-native-maps'); // eslint-disable-line @typescript-eslint/no-require-imports
 
 const EASE_OUT = cubicBezier(0.23, 1, 0.32, 1);
 // markers settle in from slightly above, so a new pick reads as "placed here"
@@ -97,111 +91,101 @@ function RiderPin({ initial }: { initial: string }) {
   );
 }
 
+const at = (p: { latitude: number; longitude: number }): LatLng => ({ latitude: p.latitude, longitude: p.longitude });
+
+// A custom-view marker. Android draws it as a bitmap, so it re-draws only while `tracksViewChanges` is on:
+// on for a moment after it moves (so the appear animation shows), or always for a live view like the pulse.
+function Pin({ point, live, children }: { point: LatLng; live?: boolean; children: ReactNode }) {
+  const key = `${point.latitude},${point.longitude}`;
+  // the position whose drawing has settled; a new position redraws until its timer settles it
+  const [settled, setSettled] = useState<string | null>(null);
+  const tracking = settled !== key;
+  useEffect(() => {
+    const t = setTimeout(() => setSettled(key), 600);
+    return () => clearTimeout(t);
+  }, [key]);
+  if (!Maps) return null;
+  return (
+    <Maps.Marker coordinate={point} anchor={{ x: 0.5, y: 0.5 }} tracksViewChanges={live || tracking}>
+      {children}
+    </Maps.Marker>
+  );
+}
+
 export function RouteMap({ pickup, destination, extra, riders, bottomInset }: {
   pickup: Place | null;
   destination: Place | null;
   /** An extra stop to show and fit in view, e.g. a requester's drop. */
   extra?: Place | null;
-  /** Group members' live positions. Not drawn on the Expo Go WebView fallback. */
+  /** Group members' live positions. */
   riders?: RiderMarker[];
   /** Height of whatever covers the bottom of the map, so the route stays in the visible part. */
   bottomInset: number;
 }) {
   const { colors, scheme } = useTheme();
-  const camera = useRef<CameraRef>(null);
+  const map = useRef<MapViewType>(null);
 
   useEffect(() => {
-    const padding = { top: 90, left: 56, right: 56, bottom: bottomInset + 48 };
+    const edgePadding = { top: 90, left: 56, right: 56, bottom: bottomInset + 48 };
     if (pickup && destination) {
-      const points = extra ? [pickup, destination, extra] : [pickup, destination];
-      const lngs = points.map((p) => p.longitude);
-      const lats = points.map((p) => p.latitude);
-      camera.current?.fitBounds([Math.min(...lngs), Math.min(...lats), Math.max(...lngs), Math.max(...lats)], {
-        padding,
-        duration: 900,
-      });
+      const points = (extra ? [pickup, destination, extra] : [pickup, destination]).map(at);
+      map.current?.fitToCoordinates(points, { edgePadding, animated: true });
     } else if (pickup || destination) {
-      const p = (pickup ?? destination)!;
-      camera.current?.flyTo({ center: [p.longitude, p.latitude], zoom: 15, padding, duration: 1400 });
+      map.current?.animateCamera({ center: at((pickup ?? destination)!), zoom: 15 }, { duration: 1400 });
     }
   }, [pickup, destination, extra, bottomInset]);
 
-  const route = useMemo<GeoJSON.Feature | null>(
-    () =>
-      pickup && destination
-        ? {
-            type: 'Feature',
-            properties: {},
-            geometry: {
-              type: 'LineString',
-              coordinates: [
-                [pickup.longitude, pickup.latitude],
-                [destination.longitude, destination.latitude],
-              ],
-            },
-          }
-        : null,
-    [pickup, destination],
-  );
-
-  if (!MapLibre) return <WebRouteMap pickup={pickup} destination={destination} bottomInset={bottomInset} />;
-  const { Camera, GeoJSONSource, Layer, Map, Marker } = MapLibre;
+  if (!Maps) return <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.bg }]} />;
+  const { default: MapView, Polyline, PROVIDER_GOOGLE } = Maps;
+  const line = pickup && destination ? [at(pickup), at(destination)] : null;
 
   return (
-    <Map
+    <MapView
+      ref={map}
       style={StyleSheet.absoluteFill}
-      mapStyle={STYLES[scheme]}
-      logo={false}
-      compass={false}
-      attributionPosition={{ top: 8, right: 8 }}
-      touchPitch={false}
-      touchRotate={false}
+      provider={PROVIDER_GOOGLE}
+      customMapStyle={scheme === 'dark' ? darkMapStyle : []}
+      initialRegion={INDIA}
+      mapPadding={{ top: 0, left: 0, right: 0, bottom: bottomInset }}
+      toolbarEnabled={false}
+      rotateEnabled={false}
+      pitchEnabled={false}
+      showsCompass={false}
     >
-      <Camera ref={camera} initialViewState={{ center: INDIA, zoom: 3.6 }} />
-      {route ? (
-        <GeoJSONSource id="route" data={route}>
+      {line ? (
+        <>
           {/* the route is drawn like rail track: a pale bed under a solid maroon line */}
-          <Layer
-            id="route-casing"
-            type="line"
-            layout={{ 'line-cap': 'round', 'line-join': 'round' }}
-            paint={{ 'line-color': colors.card, 'line-width': 9 }}
-          />
-          <Layer
-            id="route-line"
-            type="line"
-            layout={{ 'line-cap': 'round', 'line-join': 'round' }}
-            paint={{ 'line-color': colors.route, 'line-width': 5 }}
-          />
-        </GeoJSONSource>
+          <Polyline coordinates={line} strokeColor={colors.card} strokeWidth={9} lineCap="round" lineJoin="round" />
+          <Polyline coordinates={line} strokeColor={colors.route} strokeWidth={5} lineCap="round" lineJoin="round" />
+        </>
       ) : null}
       {pickup ? (
-        <Marker id="pickup" lngLat={[pickup.longitude, pickup.latitude]} anchor="center">
+        <Pin point={at(pickup)} live>
           <Appear key={`${pickup.longitude},${pickup.latitude}`} fromY={-6}>
             <PickupDot />
           </Appear>
-        </Marker>
+        </Pin>
       ) : null}
       {extra ? (
-        <Marker id="extra" lngLat={[extra.longitude, extra.latitude]} anchor="center">
+        <Pin point={at(extra)}>
           <Appear key={`${extra.longitude},${extra.latitude}`} fromY={-8}>
             <ExtraPin />
           </Appear>
-        </Marker>
+        </Pin>
       ) : null}
       {riders?.map((r) => (
-        <Marker key={r.id} id={`rider-${r.id}`} lngLat={[r.longitude, r.latitude]} anchor="center">
+        <Pin key={r.id} point={at(r)}>
           <RiderPin initial={r.initial} />
-        </Marker>
+        </Pin>
       ))}
       {destination ? (
-        <Marker id="destination" lngLat={[destination.longitude, destination.latitude]} anchor="center">
+        <Pin point={at(destination)}>
           <Appear key={`${destination.longitude},${destination.latitude}`} fromY={-8}>
             <DropPin />
           </Appear>
-        </Marker>
+        </Pin>
       ) : null}
-    </Map>
+    </MapView>
   );
 }
 
