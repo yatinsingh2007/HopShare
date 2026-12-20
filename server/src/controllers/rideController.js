@@ -3,6 +3,7 @@ const { Prisma } = require('../../generated/prisma');
 const prisma = require('../config/db');
 const { rideChanged, tell } = require('../socket');
 const { isLiveRide, stageOf, liveRideWhere } = require('../rideState');
+const routePlan = require('../routePlan');
 
 const MATCH_METRES = 1000;
 const WINDOW_MINUTES = 15;
@@ -215,6 +216,7 @@ const getRide = async (req, res) => {
         take: 1,
       },
       chat: { select: { messages: { select: { createdAt: true }, orderBy: { createdAt: 'desc' }, take: 1 } } },
+      routePlan: true,
     },
   });
   if (!ride) return res.status(404).json({ success: false, message: 'Ride not found.' });
@@ -249,6 +251,8 @@ const getRide = async (req, res) => {
             tripLink: ride.tripLink,
           }
         : null,
+      // the stop order for everyone in the cab, once booked
+      route: ride.bookedAt && ride.routePlan ? routeView(ride.routePlan, members) : null,
       fare: ride.endedAt ? fareView(ride, members, req.user.id) : null,
       // am I sending a public live link for this ride?
       sharingTrip: !ride.endedAt && !ride.cancelledAt && ride.tripShares.length > 0,
@@ -257,6 +261,23 @@ const getRide = async (req, res) => {
     },
   });
 };
+
+const routeView = (plan, members) => ({
+  stops: plan.stops.map((s) => {
+    const member = members.find((m) => m.id === s.userId);
+    return {
+      userId: s.userId,
+      firstName: member?.firstName ?? null,
+      isMe: member?.isMe ?? false,
+      kind: s.kind,
+      name: s.name,
+      latitude: s.lat,
+      longitude: s.lon,
+    };
+  }),
+  line: plan.line,
+  meters: plan.meters,
+});
 
 // the split once the booker has entered the fare; the booker's UPI ID is shown so the others can pay
 const fareView = (ride, members, meId) => {
@@ -309,7 +330,7 @@ const markBooked = async (req, res) => {
 
   const ride = await prisma.ride.findFirst({
     where: { id: req.params.id, users: { some: { id: req.user.id } } },
-    select: { id: true, time: true, rideCreatorId: true, bookedAt: true, destinationName: true, users: { select: { id: true } } },
+    select: { id: true, time: true, rideCreatorId: true, bookedAt: true, destinationName: true, routePlan: true, users: { select: { id: true } } },
   });
   if (!ride) return res.status(404).json({ success: false, message: 'Ride not found.' });
   if (ride.rideCreatorId !== req.user.id) {
@@ -355,6 +376,20 @@ const markBooked = async (req, res) => {
     success: true,
     data: { bookedAt, cabNumber: cabNumber?.toUpperCase() ?? null, tripLink },
   });
+  if (!ride.routePlan) planRide(ride.id, ride.users.map((u) => u.id));
+};
+
+// works out the stop order after the reply, so the booker never waits on Google; a failure leaves no plan
+const planRide = async (rideId, memberIds) => {
+  try {
+    const { stops } = await routePlan.stopsForRide(rideId, memberIds);
+    const plan = await routePlan.buildPlan(stops);
+    if (!plan) return;
+    await prisma.ride.update({ where: { id: rideId }, data: { routePlan: plan } });
+    rideChanged(rideId);
+  } catch (err) {
+    console.error('Planning the ride failed:', err.message);
+  }
 };
 
 // the ride, if I'm in it, with what cancel and leave need
