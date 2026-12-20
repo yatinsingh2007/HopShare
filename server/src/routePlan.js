@@ -118,10 +118,12 @@ const buildPlan = async (stops) => {
       travelMode: 'DRIVE',
     });
     const meters = stops.map(() => stops.map(() => null));
+    // Google's JSON leaves out fields that are 0, indices included
     for (const e of elements) {
-      const self = e.originIndex === e.destinationIndex;
-      if (!self && e.condition !== 'ROUTE_EXISTS') return null;
-      meters[e.originIndex][e.destinationIndex] = self ? 0 : (e.distanceMeters ?? 0);
+      const from = e.originIndex ?? 0;
+      const to = e.destinationIndex ?? 0;
+      if (from !== to && e.condition !== 'ROUTE_EXISTS') return null;
+      meters[from][to] = from === to ? 0 : (e.distanceMeters ?? 0);
     }
     if (meters.some((row) => row.some((d) => d === null))) return null;
 

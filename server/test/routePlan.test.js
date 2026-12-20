@@ -157,3 +157,15 @@ test('buildPlan returns null when fetch throws (timeout, no network)', async () 
   stubFetch(() => { throw new Error('timeout'); });
   assert.equal(await buildPlan(placed), null);
 });
+
+test('buildPlan reads matrix elements whose zero indices Google left out', async () => {
+  const sparse = matrixElements.map(({ originIndex, destinationIndex, ...rest }) => ({
+    ...rest,
+    ...(originIndex ? { originIndex } : {}),
+    ...(destinationIndex ? { destinationIndex } : {}),
+  }));
+  stubFetch((url) => (url === MATRIX_URL ? json(200, sparse) : googleOk(url)));
+  const plan = await buildPlan(placed);
+  assert.ok(plan);
+  assert.deepEqual(plan.legs.map((l) => l.meters), [2000, 5000, 3000]);
+});

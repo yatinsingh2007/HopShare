@@ -473,8 +473,11 @@ const leaveRide = async (req, res) => {
   const now = new Date();
   await prisma.$transaction([
     prisma.$executeRaw`DELETE FROM "_RideUsers" WHERE "A" = ${ride.id} AND "B" = ${req.user.id}`,
-    // a seat opens only while the group is still looking for riders
-    ...(ride.bookedAt ? [] : [prisma.ride.update({ where: { id: ride.id }, data: { joinable: true } })]),
+    // a seat opens only while the group is still looking for riders; after booking, the stop order loses the leaver
+    prisma.ride.update({
+      where: { id: ride.id },
+      data: ride.bookedAt ? { routePlan: Prisma.DbNull } : { joinable: true },
+    }),
     prisma.tripShare.updateMany({ where: { rideId: ride.id, userId: req.user.id, stoppedAt: null }, data: { stoppedAt: now } }),
   ]);
 
@@ -484,6 +487,7 @@ const leaveRide = async (req, res) => {
   });
   rideChanged(ride.id);
   res.json({ success: true, data: { left: true } });
+  if (ride.bookedAt) planRide(ride.id, ride.users.map((u) => u.id).filter((id) => id !== req.user.id));
 };
 
 module.exports = { MAX_MEMBERS, rideDistanceError, point, readPlace, activeRideOf, matchRides, createRide, myRides, getRide, markBooked, cancelRide, leaveRide };

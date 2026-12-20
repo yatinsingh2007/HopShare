@@ -98,3 +98,30 @@ test('getRide returns route null before booking', async () => {
   const res = await call(getRide, { params: { id: 'r1' }, user: { id: 'B' } });
   assert.equal(res.body.data.route, null);
 });
+
+test('leaving after booking clears the stored plan and re-plans without the leaver', async () => {
+  const { leaveRide } = require('../src/controllers/rideController');
+  const update = spy();
+  const transaction = spy(() => []);
+  stubPrisma({
+    'ride.findFirst': async () => ({
+      id: 'r1', time: soon, bookedAt: new Date(), pickedUpAt: null, endedAt: null, cancelledAt: null,
+      rideCreatorId: 'A', destinationName: 'Station', users: [{ id: 'A' }, { id: 'B' }, { id: 'C' }],
+    }),
+    '$transaction': transaction,
+    '$executeRaw': async () => 1,
+    'ride.update': update,
+    'tripShare.updateMany': async () => ({}),
+    'activity.create': async () => ({}),
+    'user.findUnique': async () => null,
+  });
+  const stopsForRide = spy(() => ({ bookerId: 'A', stops: plan.stops }));
+  stubPlan({ stopsForRide, buildPlan: async () => plan });
+  const res = await call(leaveRide, { params: { id: 'r1' }, user: { id: 'C', name: 'Chen' } });
+  await settle();
+  assert.equal(res.statusCode, 200);
+  const writes = update.calls.map(([arg]) => arg.data.routePlan);
+  assert.ok(writes.includes(require('../generated/prisma').Prisma.DbNull), 'clears the old plan in the leave transaction');
+  assert.deepEqual(stopsForRide.calls[0], ['r1', ['A', 'B']]);
+  assert.deepEqual(writes.at(-1), plan);
+});
